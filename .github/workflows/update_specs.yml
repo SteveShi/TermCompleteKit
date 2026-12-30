@@ -1,0 +1,62 @@
+name: Update Completion Specs Database
+
+on:
+  schedule:
+    - cron: '0 4 * * 1' # Weekly on Monday at 04:00 UTC
+  workflow_dispatch:
+    inputs:
+      source_repo:
+        description: 'Upstream MIT Fig-compatible autocomplete repository (owner/repo)'
+        default: 'withfig/autocomplete'
+        required: true
+      source_ref:
+        description: 'Git branch or tag to build from'
+        default: 'master'
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-specs:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout TermCompleteKit
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Fetch Upstream Specs
+        env:
+          SOURCE_REPO: ${{ inputs.source_repo || 'withfig/autocomplete' }}
+          SOURCE_REF: ${{ inputs.source_ref || 'master' }}
+        run: |
+          mkdir -p /tmp/fig-autocomplete-src
+          curl -fsSL "https://github.com/${SOURCE_REPO}/archive/refs/heads/${SOURCE_REF}.tar.gz" \
+            | tar -xz --strip-components=1 -C /tmp/fig-autocomplete-src
+
+      - name: Compile SQLite Database and Manifest
+        run: |
+          VERSION=$(date -u +%Y.%m.%d)
+          node scripts/build_completion_db.mjs \
+            --src /tmp/fig-autocomplete-src/src \
+            --out /tmp/completions.sqlite \
+            --release-dir release-assets \
+            --version "$VERSION" \
+            --download-base-url "https://github.com/${{ github.repository }}/releases/download/specs-latest"
+
+      - name: Publish specs-latest Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: specs-latest
+          name: Completion Specs Database (Latest)
+          body: Automated build of the TermCompleteKit offline SQLite completion database from MIT-licensed Fig autocomplete specs.
+          files: |
+            release-assets/completions.sqlite.gz
+            release-assets/completions-manifest.json
+          make_latest: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
