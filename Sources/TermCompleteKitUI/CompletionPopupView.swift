@@ -16,22 +16,51 @@ final class CompletionPopupModel {
     }
 }
 
+enum CompletionPopupMetrics {
+    static let panelWidth: CGFloat = 420
+    static let rowHeight: CGFloat = 28
+    static let rowSpacing: CGFloat = 2
+    static let listPadding: CGFloat = 4
+    static let maxVisibleRows: Int = 8
+    static let dividerHeight: CGFloat = 1
+    static let footerHeight: CGFloat = 26
+    static let gap: CGFloat = 5
+    static let screenMargin: CGFloat = 8
+
+    static func listHeight(forItemCount count: Int) -> CGFloat {
+        let visible = max(1, min(count, maxVisibleRows))
+        return CGFloat(visible) * rowHeight
+            + CGFloat(max(0, visible - 1)) * rowSpacing
+            + listPadding * 2
+    }
+
+    static func panelHeight(forItemCount count: Int) -> CGFloat {
+        listHeight(forItemCount: count) + dividerHeight + footerHeight
+    }
+
+    static var maxPanelHeight: CGFloat {
+        panelHeight(forItemCount: maxVisibleRows)
+    }
+}
+
 struct CompletionPopupView: View {
     let model: CompletionPopupModel
     let onSelect: (Int) -> Void
     let onCommit: (CompletionItem) -> Void
 
     private var listHeight: CGFloat {
-        let rowHeight: CGFloat = 30
-        let maxVisibleRows = min(model.items.count, 8)
-        return max(rowHeight, CGFloat(maxVisibleRows) * rowHeight + 8)
+        CompletionPopupMetrics.listHeight(forItemCount: model.items.count)
+    }
+
+    private var totalHeight: CGFloat {
+        CompletionPopupMetrics.panelHeight(forItemCount: model.items.count)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: true) {
-                    LazyVStack(spacing: 2) {
+                    LazyVStack(spacing: CompletionPopupMetrics.rowSpacing) {
                         ForEach(Array(model.items.enumerated()), id: \.element.id) { index, item in
                             CompletionRowView(
                                 item: item,
@@ -45,7 +74,7 @@ struct CompletionPopupView: View {
                             }
                         }
                     }
-                    .padding(4)
+                    .padding(CompletionPopupMetrics.listPadding)
                 }
                 .frame(height: listHeight)
                 .onChange(of: model.selectedIndex) { _, newIndex in
@@ -57,6 +86,7 @@ struct CompletionPopupView: View {
             }
 
             Divider()
+                .frame(height: CompletionPopupMetrics.dividerHeight)
                 .opacity(0.35)
 
             HStack(spacing: 10) {
@@ -79,9 +109,9 @@ struct CompletionPopupView: View {
                 }
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 5)
+            .frame(height: CompletionPopupMetrics.footerHeight)
         }
-        .frame(width: 420)
+        .frame(width: CompletionPopupMetrics.panelWidth, height: totalHeight)
         .modifier(PopupSurfaceModifier())
     }
 }

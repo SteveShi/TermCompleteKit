@@ -2,8 +2,16 @@ import Foundation
 
 /// Reads and caches recent shell history from zsh, bash, and fish history files.
 public actor ShellHistoryGenerator {
+    private struct FileFingerprint: Equatable {
+        let mtime: Date?
+        let size: UInt64
+    }
+
+    private static let tailReadBytes: UInt64 = 262_144
+
     private var cachedCommands: [String] = []
     private var lastLoadedAt: Date = .distantPast
+    private var lastFingerprints: [URL: FileFingerprint] = [:]
     private let historyFiles: [URL]
 
     public init(historyFiles: [URL]? = nil) {
@@ -17,6 +25,11 @@ public actor ShellHistoryGenerator {
                 home.appendingPathComponent(".local/share/fish/fish_history")
             ]
         }
+    }
+
+    /// Pre-loads history on the actor's background executor so the first keystroke is instant.
+    public func prewarm() {
+        refreshIfNeeded()
     }
 
     public func match(prefix: String, limit: Int = 8) -> [CompletionItem] {
@@ -70,13 +83,27 @@ public actor ShellHistoryGenerator {
         guard Date().timeIntervalSince(lastLoadedAt) > 10 else { return }
         lastLoadedAt = Date()
 
+        let fm = FileManager.default
+        var currentFingerprints: [URL: FileFingerprint] = [:]
+        for url in historyFiles {
+            if let attrs = try? fm.attributesOfItem(atPath: url.path),
+               let size = attrs[.size] as? NSNumber {
+                currentFingerprints[url] = FileFingerprint(
+                    mtime: attrs[.modificationDate] as? Date,
+                    size: size.uint64Value
+                )
+            }
+        }
+        if !cachedCommands.isEmpty && currentFingerprints == lastFingerprints {
+            return
+        }
+        lastFingerprints = currentFingerprints
+
         var loaded: [String] = []
         var seen = Set<String>()
 
         for url in historyFiles {
-            guard let rawData = try? Data(contentsOf: url) else { continue }
-            // Read only the trailing 256 KiB to keep startup and refresh sub-millisecond
-            let slice = rawData.count > 262_144 ? rawData.suffix(262_144) : rawData
+            guard let slice = Self.readTail(of: url, maxBytes: Self.tailReadBytes), !slice.isEmpty else { continue }
             let text = String(decoding: slice, as: UTF8.self)
             let isFish = url.lastPathComponent == "fish_history"
 
@@ -101,6 +128,18 @@ public actor ShellHistoryGenerator {
         if !loaded.isEmpty {
             cachedCommands = loaded
         }
+    }
+
+    private static func readTail(of url: URL, maxBytes: UInt64) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        guard let fileSize = try? handle.seekToEnd(), fileSize > 0 else { return nil }
+        if fileSize > maxBytes {
+            try? handle.seek(toOffset: fileSize - maxBytes)
+        } else {
+            try? handle.seek(toOffset: 0)
+        }
+        return try? handle.readToEnd()
     }
 
     public static func parseZshOrBashHistoryLine(_ line: String) -> String {

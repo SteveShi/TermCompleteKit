@@ -24,6 +24,8 @@ public final class CompletionSessionController {
     private var userExplicitlyNavigated = false
     private var queryTask: Task<Void, Never>?
     private var suppressUntil: Date = .distantPast
+    private weak var observedWindow: NSWindow?
+    private var windowObservers: [NSObjectProtocol] = []
 
     public init(host: TerminalCompletionHost, engine: CompletionEngine) {
         self.host = host
@@ -78,7 +80,8 @@ public final class CompletionSessionController {
                 return
             }
             dismissedForLine = nil
-            scheduleQuery(line: state.buffer, cursorOffset: state.cursorOffset, debounceNanoseconds: 15_000_000)
+            // Allow zsh/Starship/P10k ZLE prompt redraws to settle before querying cursor coordinates.
+            scheduleQuery(line: state.buffer, cursorOffset: state.cursorOffset, debounceNanoseconds: 35_000_000)
         }
     }
 
@@ -208,6 +211,7 @@ public final class CompletionSessionController {
     }
 
     public func tearDown() {
+        removeWindowObservers()
         dismiss()
         panel = nil
     }
@@ -273,13 +277,66 @@ public final class CompletionSessionController {
         userExplicitlyNavigated = false
 
         guard let cursorRect = host.completionCursorRectInScreen(),
-              let window = host.completionHostWindow else {
+              let window = host.completionHostWindow,
+              isCursorRectValid(cursorRect, in: window) else {
             dismiss()
             return
         }
 
+        observeParentWindowIfNeeded(window)
+
+        let prefixTokens = segment.isNewToken
+            ? segment.effectiveTokens
+            : Array(segment.effectiveTokens.dropLast())
+        let tokenAnchorKey = "\(prefixTokens.joined(separator: "\u{1f}"))|\(segment.activeTokenStartOffset)"
+        let tokenCharOffset = segment.isNewToken ? 0 : segment.activeTokenLength
+
         let activePanel = ensurePanel()
-        activePanel.show(anchoredTo: cursorRect, in: window)
+        activePanel.show(
+            anchoredTo: cursorRect,
+            itemCount: filtered.count,
+            tokenCharacterOffset: tokenCharOffset,
+            tokenAnchorKey: tokenAnchorKey,
+            in: window
+        )
+    }
+
+    private func isCursorRectValid(_ rect: NSRect, in window: NSWindow) -> Bool {
+        guard rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite,
+              rect.size.height > 0 else {
+            return false
+        }
+        let expandedWindow = window.frame.insetBy(dx: -40, dy: -40)
+        return expandedWindow.contains(NSPoint(x: rect.minX, y: rect.midY))
+    }
+
+    private func observeParentWindowIfNeeded(_ window: NSWindow) {
+        if observedWindow === window { return }
+        removeWindowObservers()
+        observedWindow = window
+        let center = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSWindow.didResignKeyNotification,
+            NSWindow.willStartLiveResizeNotification,
+            NSWindow.didResizeNotification,
+            NSWindow.willCloseNotification
+        ]
+        windowObservers = names.map { name in
+            center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    self?.dismiss()
+                }
+            }
+        }
+    }
+
+    private func removeWindowObservers() {
+        for observer in windowObservers {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        windowObservers.removeAll()
+        observedWindow = nil
     }
 
     private func ensurePanel() -> CompletionPopupPanel {

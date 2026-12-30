@@ -1,7 +1,9 @@
+import AppKit
 import Foundation
 import Testing
 @testable import TermCompleteKit
 @testable import TermCompleteKitCore
+@testable import TermCompleteKitUI
 
 @Suite("TermCompleteKit Integration Tests")
 struct TermCompleteKitTests {
@@ -178,5 +180,81 @@ struct TermCompleteKitTests {
         #expect(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("zsh/.zshrc").path))
         #expect(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("hook.bash").path))
         #expect(FileManager.default.fileExists(atPath: tempDir.appendingPathComponent("hook.fish").path))
+    }
+
+    @Test("CompletionPopupLayout stays above near-bottom cursor without flipping or clipping behind Dock")
+    func popupLayoutPreventsJumpingAndOffScreenClipping() {
+        let screen = NSRect(x: 0, y: 76, width: 1440, height: 800) // Dock occupies y=0..76
+        let window = NSRect(x: 100, y: 90, width: 1200, height: 740)
+        // Cursor near bottom of terminal window (only ~70pt above Dock)
+        let cursor = NSRect(x: 340, y: 150, width: 8, height: 18)
+
+        // Even with 1 item initially, layout chooses .above using maxPanelHeight so growing to 8 items never flips
+        let (frame1, anchor1) = CompletionPopupLayout.computeFrame(
+            cursorScreenRect: cursor,
+            itemCount: 1,
+            tokenCharacterOffset: 1,
+            tokenAnchorKey: "brew|5",
+            screenFrame: screen,
+            parentWindowFrame: window,
+            previousAnchor: nil
+        )
+        #expect(anchor1.placementSide == .above)
+        #expect(frame1.minY >= cursor.maxY)
+        #expect(frame1.minY >= screen.minY + 8)
+        #expect(frame1.maxY <= screen.maxY - 8)
+
+        // Growing to 8 items on the same token keeps bottom edge pinned above cursor & X rock solid
+        let cursorAfterTyping = NSRect(x: 356, y: 150, width: 8, height: 18)
+        let (frame8, anchor8) = CompletionPopupLayout.computeFrame(
+            cursorScreenRect: cursorAfterTyping,
+            itemCount: 8,
+            tokenCharacterOffset: 3,
+            tokenAnchorKey: "brew|5",
+            screenFrame: screen,
+            parentWindowFrame: window,
+            previousAnchor: anchor1
+        )
+        #expect(anchor8.placementSide == .above)
+        #expect(frame8.minY == frame1.minY)
+        #expect(frame8.minX == frame1.minX)
+        #expect(frame8.maxY <= screen.maxY - 8)
+
+        // Shrinking back to 2 items keeps .above (no flip back below!)
+        let (frame2, anchor2) = CompletionPopupLayout.computeFrame(
+            cursorScreenRect: cursorAfterTyping,
+            itemCount: 2,
+            tokenCharacterOffset: 3,
+            tokenAnchorKey: "brew|5",
+            screenFrame: screen,
+            parentWindowFrame: window,
+            previousAnchor: anchor8
+        )
+        #expect(anchor2.placementSide == .above)
+        #expect(frame2.minY == frame1.minY)
+        #expect(frame2.minX == frame1.minX)
+    }
+
+    @Test("CompletionDatabase supports deferred opening and ShellHistoryGenerator tail-reads cleanly")
+    func deferredDatabaseAndTailHistory() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("tck-defer-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let db = CompletionDatabase(storageDirectory: tempDir, deferOpening: true)
+        let meta = try #require(db.metadata())
+        #expect(meta.commandCount >= 600)
+
+        let histFile = tempDir.appendingPathComponent(".zsh_history")
+        let content = """
+        : 1700000001:0;brew cleanup
+        : 1700000002:0;git status -sb
+        """
+        try Data(content.utf8).write(to: histFile)
+        let gen = ShellHistoryGenerator(historyFiles: [histFile])
+        await gen.prewarm()
+        let hits = await gen.match(prefix: "brew c", limit: 5)
+        #expect(hits.contains { $0.insertText == "brew cleanup" })
     }
 }

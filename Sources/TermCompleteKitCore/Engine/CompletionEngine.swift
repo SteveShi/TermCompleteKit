@@ -89,6 +89,16 @@ public actor CompletionEngine {
                 )
                 collected.append(contentsOf: paths)
             }
+
+            // Include strong full-line prefix history matches alongside subcommand/arg completions
+            let trimmedLine = request.rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmedLine.count >= 3 {
+                let historyMatches = await historyGenerator.match(prefix: trimmedLine, limit: 3)
+                let prefixOnly = historyMatches.filter {
+                    $0.insertText.lowercased().hasPrefix(trimmedLine.lowercased())
+                }
+                collected.append(contentsOf: prefixOnly)
+            }
         }
 
         // 3. Custom app-injected providers (e.g. MacSSH Snippets & Saved SSH Connections)
